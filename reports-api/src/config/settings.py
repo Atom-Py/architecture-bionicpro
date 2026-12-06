@@ -21,6 +21,21 @@ class Settings(BaseSettings):
 
     DEFAULT_PERIOD_DAYS: int = Field(30, gt=0)
     UPSTREAM_TIMEOUT_SECONDS: float = Field(30.0, gt=0)
+    # Last processed day and ETL version are read from ClickHouse once
+    # in this interval, not on every report request
+    ETL_STATE_TTL_SECONDS: int = Field(60, gt=0)
+
+    S3_ENDPOINT: str = Field("localhost:9000", min_length=1)
+    S3_ACCESS_KEY: str = Field(min_length=1)
+    S3_SECRET_KEY: str = Field(min_length=1)
+    S3_SECURE: bool = Field(default=False)
+    S3_BUCKET: str = Field("reports", min_length=1)
+    S3_REPORT_TTL_DAYS: int = Field(30, gt=0)
+
+    # Nginx in front of S3 checks the signed links (secure_link)
+    CDN_URL: str = Field("http://localhost:8088", min_length=1)
+    CDN_LINK_SECRET: str = Field(min_length=16)
+    CDN_LINK_TTL_SECONDS: int = Field(600, gt=0)
 
     @property
     def token_issuer(self) -> str:

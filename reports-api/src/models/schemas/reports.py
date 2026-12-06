@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, datetime
 
 from msgspec import Struct
 
@@ -22,3 +22,8 @@ class Report(Struct):
     date_to: date
     processed_until: date | None
     days: list[ReportDay]
+
+
+class ReportLink(Struct):
+    url: str
+    expires_at: datetime

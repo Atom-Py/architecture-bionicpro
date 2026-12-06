@@ -61,7 +61,14 @@ const ReportPage: React.FC = () => {
         setError(body.error || `Request failed with status ${response.status}`);
         return;
       }
-      setReport(body);
+
+      // the API returns a CDN link to the report file
+      const file = await fetch(body.url);
+      if (!file.ok) {
+        setError(`Report download failed with status ${file.status}`);
+        return;
+      }
+      setReport(await file.json());
     } catch (err) {
       setError(err instanceof Error ? err.message : 'An error occurred');
     } finally {

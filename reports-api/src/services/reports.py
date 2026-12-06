@@ -1,14 +1,23 @@
 from datetime import UTC, date, datetime, timedelta
+from time import monotonic
+from urllib.parse import quote
 
 from httpx import HTTPStatusError, RequestError
 from msgspec import DecodeError, Struct, ValidationError, convert
-from msgspec.json import decode
+from msgspec.json import decode, encode
 
 from config.settings import settings
 from infra.http.client import client
-from models.schemas.reports import Report, ReportDay
+from models.schemas.reports import Report, ReportDay, ReportLink
+from services.cdn import signed_url
+from services.storage import StorageError, storage
 
-PROCESSED_SQL = "SELECT maxOrNull(processed_date) AS processed_until FROM etl_progress FINAL"
+ETL_STATE_SQL = """
+    SELECT
+        maxOrNull(processed_date) AS processed_until,
+        formatDateTime(max(finished_at), '%Y%m%d%H%i%S') AS version
+    FROM etl_progress FINAL
+"""
 
 DAYS_SQL = """
     SELECT
@@ -33,26 +42,65 @@ class ReportsError(Exception):
     pass
 
 
-class _Processed(Struct):
+class _EtlState(Struct):
     processed_until: date | None
+    version: str
 
 
 class _Result(Struct):
     data: list[dict[str, object]]
 
 
-async def build_report(username: str, date_from: date | None, date_to: date | None) -> Report:
+# ETL state with the time it was read
+_state_cache: dict[str, tuple[float, _EtlState]] = {}
+
+
+async def report_link(username: str, date_from: date | None, date_to: date | None) -> ReportLink:
     """
-    Report of the user from the data mart for the requested period.
+    CDN link to the report of the user for the requested period.
+
+    The S3 key holds the user, the period and the ETL version: a report
+    is built from the data mart only when S3 has no object for the key,
+    after a new DAG run the key and the CDN link change.
+    """
+
+    state = await _etl_state()
+    period_to = date_to or state.processed_until or datetime.now(UTC).date()
+    period_from = date_from or period_to - timedelta(days=settings.DEFAULT_PERIOD_DAYS - 1)
+    key = f"{quote(username, safe='._-')}/{period_from}_{period_to}/{state.version}.json"
+    try:
+        if not await storage.exists(key):
+            report = await _build_report(username, period_from, period_to, state.processed_until)
+            await storage.put(key, encode(report))
+    except StorageError as error:
+        message = f"report storage failed: {error}"
+        raise ReportsError(message) from error
+    url, expires_at = signed_url(key)
+    return ReportLink(url=url, expires_at=expires_at)
+
+
+async def _etl_state() -> _EtlState:
+    cached = _state_cache.get("state")
+    if cached is not None and monotonic() - cached[0] < settings.ETL_STATE_TTL_SECONDS:
+        return cached[1]
+    state = _convert(await _query(ETL_STATE_SQL, {}), list[_EtlState])[0]
+    _state_cache["state"] = (monotonic(), state)
+    return state
+
+
+async def _build_report(
+    username: str,
+    period_from: date,
+    period_to: date,
+    processed: date | None,
+) -> Report:
+    """
+    Report of the user from the data mart for the period.
 
     The period ends with the last day Airflow has processed: days after
     it are not in the mart yet and are not returned.
     """
 
-    rows = await _query(PROCESSED_SQL, {})
-    processed = _convert(rows, list[_Processed])[0].processed_until
-    period_to = date_to or processed or datetime.now(UTC).date()
-    period_from = date_from or period_to - timedelta(days=settings.DEFAULT_PERIOD_DAYS - 1)
     days: list[ReportDay] = []
     if processed is not None and period_from <= processed:
         rows = await _query(

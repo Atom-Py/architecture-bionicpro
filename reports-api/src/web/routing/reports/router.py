@@ -20,7 +20,7 @@ _JSON = {"Content-Type": "application/json"}
 @reports_router.get("")
 async def get_report(request: Request, global_dependencies: dict[str, Encoder]) -> Response:
     """
-    Report of the user the access_token belongs to.
+    CDN link to the report of the user the access_token belongs to.
 
     There is no user parameter: a user gets only the own report.
     """
@@ -44,11 +44,11 @@ async def get_report(request: Request, global_dependencies: dict[str, Encoder]) 
         return _error(encoder, 400, str(error))
 
     try:
-        report = await reports.build_report(claims.preferred_username, date_from, date_to)
+        link = await reports.report_link(claims.preferred_username, date_from, date_to)
     except ReportsError:
-        logger.exception("report query failed")
+        logger.exception("report failed")
         return _error(encoder, 502, "reports storage is unavailable")
-    return Response(status_code=200, headers=Headers(_JSON), body=encoder.encode(report))
+    return Response(status_code=200, headers=Headers(_JSON), body=encoder.encode(link))
 
 
 def _period(request: Request) -> tuple[date | None, date | None]:
