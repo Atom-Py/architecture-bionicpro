@@ -12,7 +12,9 @@ services:
     ports:
       - "5433:5432"
   keycloak:
-    image: quay.io/keycloak/keycloak:21.1
+    build:
+      context: ./keycloak
+      dockerfile: Dockerfile
     environment:
       KEYCLOAK_ADMIN: admin
       KEYCLOAK_ADMIN_PASSWORD: admin
@@ -20,6 +22,11 @@ services:
       KC_DB_URL: jdbc:postgresql://keycloak_db:5432/keycloak_db
       KC_DB_USERNAME: keycloak_user
       KC_DB_PASSWORD: keycloak_password
+      # the Yandex provider logs its client secret and tokens at INFO
+      KC_LOG_LEVEL: INFO,org.keycloak.broker.oidc.AbstractOAuth2IdentityProvider:warn
+      BIONICPRO_AUTH_CLIENT_SECRET: ${BIONICPRO_AUTH_CLIENT_SECRET:?set it in .env}
+      YANDEX_CLIENT_ID: ${YANDEX_CLIENT_ID:-}
+      YANDEX_CLIENT_SECRET: ${YANDEX_CLIENT_SECRET:-}
     command: 
       - start-dev
       - --import-realm
@@ -37,6 +44,167 @@ services:
       - "3000:3000"
     environment:
       REACT_APP_API_URL: http://localhost:8000
-      REACT_APP_KEYCLOAK_URL: http://localhost:8080
-      REACT_APP_KEYCLOAK_REALM: reports-realm
-      REACT_APP_KEYCLOAK_CLIENT_ID: reports-frontend
+  bionicpro-auth:
+    build:
+      context: ./bionicpro-auth
+      dockerfile: Dockerfile
+    ports:
+      - "8000:8000"
+    environment:
+      PUBLIC_URL: http://localhost:8000
+      FRONTEND_URL: http://localhost:3000
+      KEYCLOAK_URL: http://keycloak:8080
+      KEYCLOAK_PUBLIC_URL: http://localhost:8080
+      KEYCLOAK_REALM: reports-realm
+      KEYCLOAK_CLIENT_ID: bionicpro-auth
+      KEYCLOAK_CLIENT_SECRET: ${BIONICPRO_AUTH_CLIENT_SECRET:?set it in .env}
+      API_URL: http://reports-api:8000
+    depends_on:
+      - keycloak
+  reports-api:
+    build:
+      context: ./reports-api
+      dockerfile: Dockerfile
+    environment:
+      KEYCLOAK_URL: http://keycloak:8080
+      KEYCLOAK_PUBLIC_URL: http://localhost:8080
+      KEYCLOAK_REALM: reports-realm
+      CLICKHOUSE_URL: http://clickhouse:8123
+      CLICKHOUSE_USER: reports_user
+      CLICKHOUSE_PASSWORD: reports_password
+      S3_ENDPOINT: minio:9000
+      S3_ACCESS_KEY: minio_user
+      S3_SECRET_KEY: minio_password
+      CDN_URL: http://localhost:8088
+      CDN_LINK_SECRET: ${CDN_LINK_SECRET:?set it in .env}
+    depends_on:
+      - keycloak
+      - clickhouse
+      - minio
+  openldap:
+    image: osixia/openldap:1.5.0
+    container_name: openldap
+    command: --copy-service
+    volumes:
+      - ./ldap/config.ldif:/container/service/slapd/assets/config/bootstrap/ldif/50-bootstrap.ldif
+    environment:
+      - LDAP_ORGANISATION=example-com
+      - LDAP_DOMAIN=example.com
+      - LDAP_ADMIN_PASSWORD=admin
+    ports:
+      - "389:389"
+      - "636:636"
+  crm_db:
+    image: postgres:14
+    # logical decoding for Debezium
+    command: postgres -c wal_level=logical
+    environment:
+      POSTGRES_DB: crm
+      POSTGRES_USER: crm_user
+      POSTGRES_PASSWORD: crm_password
+    volumes:
+      - ./crm-db/init.sql:/docker-entrypoint-initdb.d/init.sql
+  telemetry_db:
+    image: postgres:14
+    environment:
+      POSTGRES_DB: telemetry
+      POSTGRES_USER: telemetry_user
+      POSTGRES_PASSWORD: telemetry_password
+    volumes:
+      - ./telemetry-db/init.sql:/docker-entrypoint-initdb.d/init.sql
+  clickhouse:
+    image: clickhouse/clickhouse-server:26.8
+    environment:
+      CLICKHOUSE_DB: reports
+      CLICKHOUSE_USER: reports_user
+      CLICKHOUSE_PASSWORD: reports_password
+    volumes:
+      - ./clickhouse/init.sql:/docker-entrypoint-initdb.d/1-init.sql
+      - ./clickhouse/crm_cdc.sql:/docker-entrypoint-initdb.d/2-crm_cdc.sql
+      - ./clickhouse/report_mart.sql:/docker-entrypoint-initdb.d/3-report_mart.sql
+    ulimits:
+      nofile: 262144
+    depends_on:
+      - kafka
+  airflow:
+    build:
+      context: ./airflow
+      dockerfile: Dockerfile
+    command: standalone
+    environment:
+      AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+      # local stand: the web UI opens without login
+      AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS: "True"
+      AIRFLOW_CONN_TELEMETRY_DB: postgresql://telemetry_user:telemetry_password@telemetry_db:5432/telemetry
+      AIRFLOW_CONN_CLICKHOUSE: http://reports_user:reports_password@clickhouse:8123/reports
+    volumes:
+      - ./airflow/dags:/opt/airflow/dags
+    ports:
+      - "8081:8080"
+    depends_on:
+      - telemetry_db
+      - clickhouse
+  minio:
+    image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z
+    ports:
+      - "9001:9001"
+    volumes:
+      - minio_storage:/data
+    environment:
+      MINIO_ROOT_USER: minio_user
+      MINIO_ROOT_PASSWORD: minio_password
+    command: server --console-address ":9001" /data
+  nginx:
+    image: nginx:1.30-alpine
+    environment:
+      CDN_LINK_SECRET: ${CDN_LINK_SECRET:?set it in .env}
+    volumes:
+      - ./nginx/templates:/etc/nginx/templates
+    ports:
+      - "8088:80"
+    depends_on:
+      - minio
+  kafka:
+    image: apache/kafka:4.4.0
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+  kafka-connect:
+    image: quay.io/debezium/connect:3.7.1.Final
+    environment:
+      BOOTSTRAP_SERVERS: kafka:9092
+      GROUP_ID: crm-connect
+      CONFIG_STORAGE_TOPIC: connect_configs
+      OFFSET_STORAGE_TOPIC: connect_offsets
+      STATUS_STORAGE_TOPIC: connect_statuses
+      # one Kafka broker
+      CONNECT_CONFIG_STORAGE_REPLICATION_FACTOR: 1
+      CONNECT_OFFSET_STORAGE_REPLICATION_FACTOR: 1
+      CONNECT_STATUS_STORAGE_REPLICATION_FACTOR: 1
+    ports:
+      - "8083:8083"
+    depends_on:
+      - kafka
+      - crm_db
+  # registers the CRM connector once Kafka Connect is up
+  debezium-init:
+    image: curlimages/curl:8.23.0
+    command: >-
+      --silent --show-error --fail --retry 60 --retry-all-errors --retry-delay 5
+      -X PUT -H "Content-Type: application/json"
+      --data @/debezium/crm-connector.json
+      http://kafka-connect:8083/connectors/crm/config
+    volumes:
+      - ./debezium:/debezium
+    depends_on:
+      - kafka-connect
+volumes:
+  minio_storage: {}

@@ -1,0 +1,23 @@
+{
+  "connector.class": "io.debezium.connector.postgresql.PostgresConnector",
+  "database.hostname": "crm_db",
+  "database.port": "5432",
+  "database.user": "crm_user",
+  "database.password": "crm_password",
+  "database.dbname": "crm",
+  "topic.prefix": "crm",
+  "table.include.list": "public.customers,public.prostheses",
+  "plugin.name": "pgoutput",
+  "slot.name": "debezium_crm",
+  "publication.name": "debezium_crm",
+  "publication.autocreate.mode": "filtered",
+  "snapshot.mode": "initial",
+  "key.converter": "org.apache.kafka.connect.json.JsonConverter",
+  "key.converter.schemas.enable": "false",
+  "value.converter": "org.apache.kafka.connect.json.JsonConverter",
+  "value.converter.schemas.enable": "false",
+  "transforms": "unwrap",
+  "transforms.unwrap.type": "io.debezium.transforms.ExtractNewRecordState",
+  "transforms.unwrap.delete.tombstone.handling.mode": "rewrite",
+  "transforms.unwrap.add.fields": "lsn"
+}

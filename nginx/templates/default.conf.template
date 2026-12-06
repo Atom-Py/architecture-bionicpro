@@ -1,0 +1,35 @@
+# CDN for the reports in MinIO: signed links and cached responses
+proxy_cache_path /var/cache/nginx/reports levels=1:2 keys_zone=reports:10m max_size=1g inactive=7d use_temp_path=off;
+
+server {
+    listen 80;
+    server_name localhost;
+
+    location /reports/ {
+        # reports-api signs a link with the same secret: md5 of the expiry time and the path
+        secure_link $arg_md5,$arg_expires;
+        secure_link_md5 "$secure_link_expires$uri ${CDN_LINK_SECRET}";
+
+        if ($secure_link = "") {
+            return 403;
+        }
+        if ($secure_link = "0") {
+            return 410;
+        }
+
+        proxy_pass http://minio:9000;
+        proxy_set_header Host minio:9000;
+        # CORS headers come from nginx only, MinIO does not add its own
+        proxy_set_header Origin "";
+
+        # The object key holds the ETL version and an object never changes,
+        # so the cache key is the path without the signature
+        proxy_cache reports;
+        proxy_cache_key $uri;
+        proxy_cache_valid 200 7d;
+        proxy_ignore_headers Cache-Control Expires Set-Cookie Vary;
+
+        add_header X-Cache-Status $upstream_cache_status always;
+        add_header Access-Control-Allow-Origin http://localhost:3000 always;
+    }
+}
