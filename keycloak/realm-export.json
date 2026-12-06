@@ -138,6 +138,7 @@
         "secret": "${BIONICPRO_AUTH_CLIENT_SECRET}",
         "standardFlowEnabled": true,
         "directAccessGrantsEnabled": false,
+        "consentRequired": true,
         "redirectUris": ["http://localhost:8000/auth/callback"],
         "attributes": {
           "pkce.code.challenge.method": "S256",
@@ -150,6 +151,23 @@
         "clientAuthenticatorType": "client-secret",
         "secret": "oNwoLQdvJAvRcL89SydqCWCe5ry1jMgq", 
         "bearerOnly": true
+      }
+    ],
+    "identityProviders": [
+      {
+        "alias": "yandex",
+        "displayName": "Яндекс ID",
+        "providerId": "yandex",
+        "enabled": true,
+        "trustEmail": false,
+        "storeToken": false,
+        "firstBrokerLoginFlowAlias": "first broker login",
+        "config": {
+          "clientId": "${YANDEX_CLIENT_ID}",
+          "clientSecret": "${YANDEX_CLIENT_SECRET}",
+          "defaultScope": "login:info login:email",
+          "syncMode": "IMPORT"
+        }
       }
     ],
     "components": {
