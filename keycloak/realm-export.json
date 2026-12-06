@@ -139,6 +139,7 @@
         "standardFlowEnabled": true,
         "directAccessGrantsEnabled": false,
         "consentRequired": true,
+        "fullScopeAllowed": true,
         "redirectUris": ["http://localhost:8000/auth/callback"],
         "attributes": {
           "pkce.code.challenge.method": "S256",
@@ -162,6 +163,7 @@
         "trustEmail": false,
         "storeToken": false,
         "firstBrokerLoginFlowAlias": "first broker login",
+        "postBrokerLoginFlowAlias": "post broker otp",
         "config": {
           "clientId": "${YANDEX_CLIENT_ID}",
           "clientSecret": "${YANDEX_CLIENT_SECRET}",
@@ -306,6 +308,21 @@
             "authenticator": "auth-otp-form",
             "requirement": "REQUIRED",
             "priority": 20,
+            "authenticatorFlow": false
+          }
+        ]
+      },
+      {
+        "alias": "post broker otp",
+        "description": "OTP after login through an external identity provider",
+        "providerId": "basic-flow",
+        "topLevel": true,
+        "builtIn": false,
+        "authenticationExecutions": [
+          {
+            "authenticator": "auth-otp-form",
+            "requirement": "REQUIRED",
+            "priority": 10,
             "authenticatorFlow": false
           }
         ]
