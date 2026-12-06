@@ -1,10 +1,10 @@
 """
 Daily ETL for BionicPRO reports into ClickHouse.
 
-A run at 01:00 processes the previous day: customers and prostheses
-from the CRM DB, the telemetry of the day from the telemetry DB, then
-the aggregates of the day into the user_reports data mart and the day
-into etl_progress.
+A run at 01:00 processes the previous day: the telemetry of the day
+from the telemetry DB, then a refresh of the report_mart view and the
+day into etl_progress. CRM data reaches ClickHouse by CDC (Debezium,
+Kafka), the DAG does not read the CRM DB.
 """
 
 from datetime import date, timedelta
@@ -15,50 +15,12 @@ from clickhouse_connect import get_client
 from clickhouse_connect.driver.client import Client
 from pendulum import datetime
 
-CRM_SQL = """
-    SELECT c.username, c.full_name, c.email, c.country, p.id, p.model, p.serial_number
-    FROM customers AS c
-    JOIN prostheses AS p ON p.customer_id = c.id
-"""
-
 TELEMETRY_SQL = """
     SELECT prosthesis_id, recorded_at, movement, reaction_ms, battery_pct, error_code
     FROM telemetry
     WHERE recorded_at >= %(start)s AND recorded_at < %(end)s
 """
 
-MART_SQL = """
-    INSERT INTO user_reports
-    SELECT
-        c.username,
-        t.prosthesis_id,
-        c.model,
-        c.serial_number,
-        c.full_name,
-        c.country,
-        toDate(t.recorded_at) AS report_date,
-        count() AS movements,
-        avg(t.reaction_ms) AS avg_reaction_ms,
-        max(t.reaction_ms) AS max_reaction_ms,
-        countIf(t.error_code != 0) AS errors,
-        avg(t.battery_pct) AS avg_battery_pct,
-        now() AS loaded_at
-    FROM telemetry_raw AS t
-    INNER JOIN crm_customers AS c ON c.prosthesis_id = t.prosthesis_id
-    WHERE toDate(t.recorded_at) = {day:Date}
-    GROUP BY
-        c.username, t.prosthesis_id, c.model, c.serial_number, c.full_name, c.country, report_date
-"""
-
-CRM_COLUMNS = [
-    "username",
-    "full_name",
-    "email",
-    "country",
-    "prosthesis_id",
-    "model",
-    "serial_number",
-]
 TELEMETRY_COLUMNS = [
     "prosthesis_id",
     "recorded_at",
@@ -100,14 +62,6 @@ def clickhouse() -> Client:
 )
 def bionicpro_reports() -> None:
     @task
-    def load_crm() -> int:
-        rows = PostgresHook(postgres_conn_id="crm_db").get_records(CRM_SQL)
-        client = clickhouse()
-        client.command("TRUNCATE TABLE crm_customers")
-        client.insert("crm_customers", rows, column_names=CRM_COLUMNS)
-        return len(rows)
-
-    @task
     def load_telemetry() -> int:
         day = report_day()
         rows = PostgresHook(postgres_conn_id="telemetry_db").get_records(
@@ -121,8 +75,14 @@ def bionicpro_reports() -> None:
         return len(rows)
 
     @task
-    def build_mart() -> None:
-        clickhouse().command(MART_SQL, parameters={"day": report_day()})
+    def refresh_mart() -> None:
+        """
+        Rebuilds the mart before the day is marked processed.
+        """
+
+        client = clickhouse()
+        client.command("SYSTEM REFRESH VIEW report_mart_mv")
+        client.command("SYSTEM WAIT VIEW report_mart_mv")
 
     @task
     def mark_processed() -> None:
@@ -131,7 +91,7 @@ def bionicpro_reports() -> None:
             parameters={"day": report_day()},
         )
 
-    load_crm() >> load_telemetry() >> build_mart() >> mark_processed()
+    load_telemetry() >> refresh_mart() >> mark_processed()
 
 
 bionicpro_reports()

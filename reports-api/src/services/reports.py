@@ -12,11 +12,22 @@ from models.schemas.reports import Report, ReportDay, ReportLink
 from services.cdn import signed_url
 from services.storage import StorageError, storage
 
+# The data version changes after a DAG run and after a CRM change that
+# reaches the mart: an update raises the LSN, a delete changes the count
 ETL_STATE_SQL = """
     SELECT
-        maxOrNull(processed_date) AS processed_until,
-        formatDateTime(max(finished_at), '%Y%m%d%H%i%S') AS version
-    FROM etl_progress FINAL
+        e.processed_until AS processed_until,
+        lower(hex(cityHash64(e.finished_at, m.crm_version, m.mart_rows))) AS version
+    FROM
+    (
+        SELECT maxOrNull(processed_date) AS processed_until, max(finished_at) AS finished_at
+        FROM etl_progress FINAL
+    ) AS e
+    CROSS JOIN
+    (
+        SELECT max(crm_version) AS crm_version, count() AS mart_rows
+        FROM report_mart
+    ) AS m
 """
 
 DAYS_SQL = """
@@ -31,7 +42,7 @@ DAYS_SQL = """
         max_reaction_ms,
         errors,
         avg_battery_pct
-    FROM user_reports FINAL
+    FROM report_mart
     WHERE username = {username:String}
         AND report_date BETWEEN {date_from:Date} AND {date_to:Date}
     ORDER BY report_date, prosthesis_id
@@ -59,9 +70,9 @@ async def report_link(username: str, date_from: date | None, date_to: date | Non
     """
     CDN link to the report of the user for the requested period.
 
-    The S3 key holds the user, the period and the ETL version: a report
+    The S3 key holds the user, the period and the data version: a report
     is built from the data mart only when S3 has no object for the key,
-    after a new DAG run the key and the CDN link change.
+    after a new DAG run or a CRM change the key and the CDN link change.
     """
 
     state = await _etl_state()

@@ -21,7 +21,7 @@ class Settings(BaseSettings):
 
     DEFAULT_PERIOD_DAYS: int = Field(30, gt=0)
     UPSTREAM_TIMEOUT_SECONDS: float = Field(30.0, gt=0)
-    # Last processed day and ETL version are read from ClickHouse once
+    # Last processed day and data version are read from ClickHouse once
     # in this interval, not on every report request
     ETL_STATE_TTL_SECONDS: int = Field(60, gt=0)
 

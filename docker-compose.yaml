@@ -96,6 +96,8 @@ services:
       - "636:636"
   crm_db:
     image: postgres:14
+    # logical decoding for Debezium
+    command: postgres -c wal_level=logical
     environment:
       POSTGRES_DB: crm
       POSTGRES_USER: crm_user
@@ -117,9 +119,13 @@ services:
       CLICKHOUSE_USER: reports_user
       CLICKHOUSE_PASSWORD: reports_password
     volumes:
-      - ./clickhouse/init.sql:/docker-entrypoint-initdb.d/init.sql
+      - ./clickhouse/init.sql:/docker-entrypoint-initdb.d/1-init.sql
+      - ./clickhouse/crm_cdc.sql:/docker-entrypoint-initdb.d/2-crm_cdc.sql
+      - ./clickhouse/report_mart.sql:/docker-entrypoint-initdb.d/3-report_mart.sql
     ulimits:
       nofile: 262144
+    depends_on:
+      - kafka
   airflow:
     build:
       context: ./airflow
@@ -129,7 +135,6 @@ services:
       AIRFLOW__CORE__LOAD_EXAMPLES: "False"
       # local stand: the web UI opens without login
       AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS: "True"
-      AIRFLOW_CONN_CRM_DB: postgresql://crm_user:crm_password@crm_db:5432/crm
       AIRFLOW_CONN_TELEMETRY_DB: postgresql://telemetry_user:telemetry_password@telemetry_db:5432/telemetry
       AIRFLOW_CONN_CLICKHOUSE: http://reports_user:reports_password@clickhouse:8123/reports
     volumes:
@@ -137,7 +142,6 @@ services:
     ports:
       - "8081:8080"
     depends_on:
-      - crm_db
       - telemetry_db
       - clickhouse
   minio:
@@ -160,5 +164,47 @@ services:
       - "8088:80"
     depends_on:
       - minio
+  kafka:
+    image: apache/kafka:4.4.0
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+  kafka-connect:
+    image: quay.io/debezium/connect:3.7.1.Final
+    environment:
+      BOOTSTRAP_SERVERS: kafka:9092
+      GROUP_ID: crm-connect
+      CONFIG_STORAGE_TOPIC: connect_configs
+      OFFSET_STORAGE_TOPIC: connect_offsets
+      STATUS_STORAGE_TOPIC: connect_statuses
+      # one Kafka broker
+      CONNECT_CONFIG_STORAGE_REPLICATION_FACTOR: 1
+      CONNECT_OFFSET_STORAGE_REPLICATION_FACTOR: 1
+      CONNECT_STATUS_STORAGE_REPLICATION_FACTOR: 1
+    ports:
+      - "8083:8083"
+    depends_on:
+      - kafka
+      - crm_db
+  # registers the CRM connector once Kafka Connect is up
+  debezium-init:
+    image: curlimages/curl:8.23.0
+    command: >-
+      --silent --show-error --fail --retry 60 --retry-all-errors --retry-delay 5
+      -X PUT -H "Content-Type: application/json"
+      --data @/debezium/crm-connector.json
+      http://kafka-connect:8083/connectors/crm/config
+    volumes:
+      - ./debezium:/debezium
+    depends_on:
+      - kafka-connect
 volumes:
   minio_storage: {}
