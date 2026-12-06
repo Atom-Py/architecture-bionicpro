@@ -1,0 +1,12 @@
+[project]
+name = "bionicpro-auth"
+version = "1.0.0"
+description = "BionicPRO authentication service: Keycloak login with PKCE and server-side sessions"
+requires-python = ">=3.14,<3.15"
+dependencies = [
+    "cryptography>=51.0.1",
+    "httpx>=0.29.0",
+    "msgspec>=0.23.0",
+    "pydantic-settings>=2.16.4",
+    "robyn>=0.88.0",
+]
