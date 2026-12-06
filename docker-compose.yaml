@@ -58,8 +58,23 @@ services:
       KEYCLOAK_REALM: reports-realm
       KEYCLOAK_CLIENT_ID: bionicpro-auth
       KEYCLOAK_CLIENT_SECRET: ${BIONICPRO_AUTH_CLIENT_SECRET:?set it in .env}
+      API_URL: http://reports-api:8000
     depends_on:
       - keycloak
+  reports-api:
+    build:
+      context: ./reports-api
+      dockerfile: Dockerfile
+    environment:
+      KEYCLOAK_URL: http://keycloak:8080
+      KEYCLOAK_PUBLIC_URL: http://localhost:8080
+      KEYCLOAK_REALM: reports-realm
+      CLICKHOUSE_URL: http://clickhouse:8123
+      CLICKHOUSE_USER: reports_user
+      CLICKHOUSE_PASSWORD: reports_password
+    depends_on:
+      - keycloak
+      - clickhouse
   openldap:
     image: osixia/openldap:1.5.0
     container_name: openldap
